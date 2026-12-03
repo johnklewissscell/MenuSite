@@ -19,6 +19,25 @@ const cors = require("cors");
 const axios = require("axios");
 const fs = require("fs");
 const crypto = require("crypto");
+const { getApps, initializeApp } = require("firebase-admin/app");
+const { getDatabase } = require("firebase-admin/database");
+
+const useCloudMappings = Boolean(
+  process.env.K_SERVICE || process.env.FUNCTIONS_EMULATOR,
+);
+if (getApps().length === 0) {
+  let firebaseConfig = {};
+  try {
+    firebaseConfig = JSON.parse(process.env.FIREBASE_CONFIG || "{}");
+  } catch (e) {}
+
+  initializeApp({
+    databaseURL:
+      process.env.FIREBASE_DATABASE_URL ||
+      firebaseConfig.databaseURL ||
+      `https://${process.env.GCLOUD_PROJECT || "worthingtonnutrition"}-default-rtdb.firebaseio.com`,
+  });
+}
 
 async function getFatSecretFoodDetails(foodId, accessToken) {
   try {
@@ -56,17 +75,28 @@ const adminLoginAttempts = new Map();
 const ADMIN_TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
 
 function safeStringEqual(left, right) {
-  const leftHash = crypto.createHash("sha256").update(String(left || "")).digest();
-  const rightHash = crypto.createHash("sha256").update(String(right || "")).digest();
+  const leftHash = crypto
+    .createHash("sha256")
+    .update(String(left || ""))
+    .digest();
+  const rightHash = crypto
+    .createHash("sha256")
+    .update(String(right || ""))
+    .digest();
   return crypto.timingSafeEqual(leftHash, rightHash);
 }
 
 function createAdminToken(username) {
-  const payload = Buffer.from(JSON.stringify({
-    username,
-    expiresAt: Date.now() + ADMIN_TOKEN_TTL_MS,
-  })).toString("base64url");
-  const signature = crypto.createHmac("sha256", process.env.ADMIN_TOKEN_SECRET).update(payload).digest("base64url");
+  const payload = Buffer.from(
+    JSON.stringify({
+      username,
+      expiresAt: Date.now() + ADMIN_TOKEN_TTL_MS,
+    }),
+  ).toString("base64url");
+  const signature = crypto
+    .createHmac("sha256", process.env.ADMIN_TOKEN_SECRET)
+    .update(payload)
+    .digest("base64url");
   return `${payload}.${signature}`;
 }
 
@@ -74,11 +104,19 @@ function isValidAdminToken(token) {
   if (!token || !process.env.ADMIN_TOKEN_SECRET) return false;
   const [payload, signature] = String(token).split(".");
   if (!payload || !signature) return false;
-  const expected = crypto.createHmac("sha256", process.env.ADMIN_TOKEN_SECRET).update(payload).digest("base64url");
+  const expected = crypto
+    .createHmac("sha256", process.env.ADMIN_TOKEN_SECRET)
+    .update(payload)
+    .digest("base64url");
   if (!safeStringEqual(signature, expected)) return false;
   try {
-    const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    return decoded.username === process.env.ADMIN_USERNAME && decoded.expiresAt > Date.now();
+    const decoded = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8"),
+    );
+    return (
+      decoded.username === process.env.ADMIN_USERNAME &&
+      decoded.expiresAt > Date.now()
+    );
   } catch (e) {
     return false;
   }
@@ -86,8 +124,11 @@ function isValidAdminToken(token) {
 
 function requireAdmin(req, res, next) {
   const authorization = req.headers.authorization || "";
-  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
-  if (!isValidAdminToken(token)) return res.status(401).json({ error: "Admin login required" });
+  const token = authorization.startsWith("Bearer ")
+    ? authorization.slice(7)
+    : "";
+  if (!isValidAdminToken(token))
+    return res.status(401).json({ error: "Admin login required" });
   next();
 }
 
@@ -97,12 +138,23 @@ app.post("/admin/login", (req, res) => {
   const ip = req.ip || req.socket.remoteAddress || "unknown";
   const attempts = adminLoginAttempts.get(ip) || { count: 0, blockedUntil: 0 };
   if (attempts.blockedUntil > Date.now()) {
-    return res.status(429).json({ error: "Too many login attempts. Try again later." });
+    return res
+      .status(429)
+      .json({ error: "Too many login attempts. Try again later." });
   }
-  if (!process.env.ADMIN_USERNAME || !process.env.ADMIN_PASSWORD || !process.env.ADMIN_TOKEN_SECRET) {
-    return res.status(503).json({ error: "Admin login is not configured on the server." });
+  if (
+    !process.env.ADMIN_USERNAME ||
+    !process.env.ADMIN_PASSWORD ||
+    !process.env.ADMIN_TOKEN_SECRET
+  ) {
+    return res
+      .status(503)
+      .json({ error: "Admin login is not configured on the server." });
   }
-  if (!safeStringEqual(username, process.env.ADMIN_USERNAME) || !safeStringEqual(password, process.env.ADMIN_PASSWORD)) {
+  if (
+    !safeStringEqual(username, process.env.ADMIN_USERNAME) ||
+    !safeStringEqual(password, process.env.ADMIN_PASSWORD)
+  ) {
     attempts.count += 1;
     if (attempts.count >= 5) {
       attempts.count = 0;
@@ -112,24 +164,22 @@ app.post("/admin/login", (req, res) => {
     return res.status(401).json({ error: "Incorrect username or password." });
   }
   adminLoginAttempts.delete(ip);
-  return res.json({ token: createAdminToken(username), expiresIn: ADMIN_TOKEN_TTL_MS });
+  return res.json({
+    token: createAdminToken(username),
+    expiresIn: ADMIN_TOKEN_TTL_MS,
+  });
 });
 
-app.get("/admin/session", requireAdmin, (_req, res) => res.json({ authenticated: true }));
+app.get("/admin/session", requireAdmin, (_req, res) =>
+  res.json({ authenticated: true }),
+);
 
-const mappingsPath = path.join(__dirname, "mappings.json");
 const offCachePath = path.join(__dirname, "off-cache.json");
 const fatSecretCachePath = path.join(__dirname, "fatsecret-cache.json");
 let mappings = {};
 let offCache = {};
 let fatSecretCache = {};
 
-try {
-  if (fs.existsSync(mappingsPath))
-    mappings = JSON.parse(fs.readFileSync(mappingsPath, "utf8") || "{}");
-} catch (e) {
-  console.warn("load mappings failed", e.message);
-}
 try {
   if (fs.existsSync(offCachePath))
     offCache = JSON.parse(fs.readFileSync(offCachePath, "utf8") || "{}");
@@ -153,7 +203,10 @@ app.get("/fatsecret/debug", async (req, res) => {
     const searchUrl = `https://foods.fatsecret.com/calories-nutrition/search?q=${encodeURIComponent(q)}`;
     const { data: html } = await axios.get(searchUrl, {
       timeout: 8000,
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      },
     });
     res.json({ length: html.length, snippet: html.slice(0, 3000) });
   } catch (e) {
@@ -170,7 +223,9 @@ app.get("/fatsecret/first-result", async (req, res) => {
       timeout: 8000,
       headers: { "User-Agent": "Mozilla/5.0" },
     });
-    const hrefMatches = [...html.matchAll(/href=(['"])(\/calories-nutrition\/[^'"]+)\1/gi)];
+    const hrefMatches = [
+      ...html.matchAll(/href=(['"])(\/calories-nutrition\/[^'"]+)\1/gi),
+    ];
     for (const match of hrefMatches) {
       const href = match[2];
       if (/\/(search|meals|food|photos)\b/i.test(href)) continue; // skip nav/category links
@@ -185,12 +240,47 @@ app.get("/fatsecret/first-result", async (req, res) => {
 
 //commit comment
 
-function saveMappings() {
+function getMappingsRef() {
+  return getDatabase().ref("mappings");
+}
+
+function getMappingRef(upc) {
+  return getMappingsRef().child(upc);
+}
+
+async function readMappingsFromStore() {
   try {
-    fs.writeFileSync(mappingsPath, JSON.stringify(mappings, null, 2));
-  } catch (e) {
-    console.warn("saveMappings failed", e.message);
+    const snapshot = await getMappingsRef().once("value");
+    const data = snapshot.val();
+    if (!data || typeof data !== "object" || Array.isArray(data)) return {};
+    return data;
+  } catch (error) {
+    console.error(
+      "Error reading mappings from Firebase Database:",
+      error.message,
+    );
+    throw error;
   }
+}
+
+async function saveMappingToStore(upc, mapping) {
+  try {
+    if (!mapping || typeof mapping !== "object" || Array.isArray(mapping)) {
+      throw new Error("Mapping must be a valid object");
+    }
+    await getMappingRef(upc).set(mapping);
+  } catch (error) {
+    console.error("Error saving mappings to Firebase Database:", error.message);
+    throw error;
+  }
+}
+
+async function deleteMappingFromStore(upc) {
+  const ref = getMappingRef(upc);
+  const snapshot = await ref.once("value");
+  if (!snapshot.exists()) return false;
+  await ref.remove();
+  return true;
 }
 
 function saveOffCache() {
@@ -416,8 +506,8 @@ function parseFatSecretPageHtml(html, productName = "", foodUrl = null) {
     )?.[1]
     ?.trim();
 
-  const servingDescription = servingMatch?.[2]
-    ? servingMatch[2].replace(/<[^>]+>/g, "").trim()
+  const servingDescription = servingMatch?.[1]
+    ? servingMatch[1].replace(/<[^>]+>/g, "").trim()
     : servingDescriptionFromText || "1 serving";
 
   const normalizedServingDescription = servingDescription.includes(" of ")
@@ -1145,11 +1235,16 @@ app.get("/fatsecret/redirect", async (req, res) => {
     const searchUrl = fallback;
     const { data: html } = await axios.get(searchUrl, {
       timeout: 8000,
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+      },
     });
 
     const hrefMatches = [
-      ...html.matchAll(/href=(['"])(?:https?:\/\/(?:foods\.)?fatsecret\.com)?(\/calories-nutrition\/[a-z0-9-]+\/[a-z0-9%().-]+)\1/gi),
+      ...html.matchAll(
+        /href=(['"])(?:https?:\/\/(?:foods\.)?fatsecret\.com)?(\/calories-nutrition\/[a-z0-9-]+\/[a-z0-9%().-]+)\1/gi,
+      ),
     ];
 
     for (const match of hrefMatches) {
@@ -1160,7 +1255,12 @@ app.get("/fatsecret/redirect", async (req, res) => {
       return res.redirect(302, pageUrl);
     }
 
-    console.warn("No fatsecret match found for query:", q, "| html length:", html.length);
+    console.warn(
+      "No fatsecret match found for query:",
+      q,
+      "| html length:",
+      html.length,
+    );
     return res.redirect(302, fallback);
   } catch (e) {
     console.warn("FatSecret redirect scrape failed:", e.message);
@@ -1205,6 +1305,7 @@ app.get("/product", async (req, res) => {
           product_name: food.food_name || food.product_name || "Unknown",
           brand_name: food.brand_name || "",
           images: food.images || [],
+          food_url: food.food_url || null,
           food_id: food.food_id,
           food_type: "FatSecret",
         };
@@ -1236,6 +1337,9 @@ app.get("/product", async (req, res) => {
               description:
                 p.generic_name || p.ingredients_text || p.description || "",
               images: p.image_front_url ? [p.image_front_url] : [],
+              image: p.image_front_url || p.image_url || "",
+              product_url:
+                p.url || `https://world.openfoodfacts.org/product/${v}`,
               food_id: `off-${v}`,
               food_type: "Product (metadata only)",
             };
@@ -1244,8 +1348,7 @@ app.get("/product", async (req, res) => {
             );
             break;
           }
-        } catch (e) {
-        }
+        } catch (e) {}
       }
     }
 
@@ -1357,6 +1460,7 @@ app.get("/nutrition", async (req, res) => {
   const searchTerm = `${brand} ${name}`.trim();
 
   try {
+    mappings = await readMappingsFromStore();
     const localMapping = mappings[upc];
     const foodData = localMapping?.data || localMapping;
 
@@ -1366,7 +1470,7 @@ app.get("/nutrition", async (req, res) => {
         found: true,
         food: foodData,
         foodUrl: foodData.food_url || directUrl || null,
-        source: `Local Mapping (${localMapping?.source || "mappings.json"})`,
+        source: `Realtime Database Mapping (${localMapping?.source || "manual"})`,
       });
     }
 
@@ -1390,7 +1494,7 @@ app.get("/nutrition", async (req, res) => {
         found: true,
         food: foodData,
         foodUrl: foodData.food_url || targetUrl || null,
-        source: `Local Fallback (${localMapping.source || "mappings.json"})`,
+        source: `Realtime Database Fallback (${localMapping.source || "manual"})`,
       });
     }
 
@@ -1479,49 +1583,49 @@ app.get("/nutrition", async (req, res) => {
   }
 });
 
-app.get("/mappings", (req, res) => {
+app.get("/mappings", async (req, res) => {
   try {
-    if (fs.existsSync(mappingsPath)) {
-      const raw = fs.readFileSync(mappingsPath, "utf8");
-      const current = raw ? JSON.parse(raw) : {};
-      return res.json(current);
-    }
+    mappings = await readMappingsFromStore();
+    return res.json(mappings);
   } catch (e) {
-    console.warn("Failed to read mappings.json", e.message);
+    console.warn(
+      "Failed to read product mappings from Realtime Database",
+      e.message,
+    );
+    return res.status(500).json({ error: "Could not read product mappings." });
   }
-  return res.json({});
 });
 
-app.post("/mappings", requireAdmin, (req, res) => {
-  const { upc, source, data } = req.body || {};
-  if (!upc || !data)
+app.post("/mappings", requireAdmin, async (req, res) => {
+  const upc = String(req.body?.upc || "").trim();
+  const { source, data } = req.body || {};
+  if (!upc || !data || typeof data !== "object" || Array.isArray(data))
     return res.status(400).json({ error: "Missing upc or data" });
   try {
-    if (fs.existsSync(mappingsPath)) {
-      const raw = fs.readFileSync(mappingsPath, "utf8");
-      mappings = raw ? JSON.parse(raw) : {};
-    }
+    const mapping = { source: source || "manual", data };
+    await saveMappingToStore(upc, mapping);
+    mappings[upc] = mapping;
+    return res.json({ ok: true, mapping: mappings[upc] });
   } catch (e) {
-    console.warn("read mappings failed", e.message);
+    console.error("Failed to save product to Realtime Database", e.message);
+    return res.status(500).json({ error: "Could not save product mapping." });
   }
-  mappings[upc] = { source: source || "manual", data };
-  saveMappings();
-  return res.json({ ok: true, mapping: mappings[upc] });
 });
 
-app.delete("/mappings", requireAdmin, (req, res) => {
-  const upc = req.query.upc || (req.body && req.body.upc);
+app.delete("/mappings", requireAdmin, async (req, res) => {
+  const upc = String(req.query.upc || req.body?.upc || "").trim();
   if (!upc) return res.status(400).json({ error: "Missing upc" });
   try {
-    if (fs.existsSync(mappingsPath)) {
-      const raw = fs.readFileSync(mappingsPath, "utf8");
-      mappings = raw ? JSON.parse(raw) : {};
+    const deleted = await deleteMappingFromStore(upc);
+    if (!deleted) {
+      return res.status(404).json({ error: "Not found" });
     }
-  } catch (e) {}
-  if (!mappings[upc]) return res.status(404).json({ error: "Not found" });
-  delete mappings[upc];
-  saveMappings();
-  return res.json({ ok: true });
+    delete mappings[upc];
+    return res.json({ ok: true });
+  } catch (e) {
+    console.error("Failed to delete product from Realtime Database", e.message);
+    return res.status(500).json({ error: "Could not delete product mapping." });
+  }
 });
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -1554,9 +1658,9 @@ function startServer(port) {
 
 // Only start the server if called directly (not imported during tests)
 if (require.main === module) {
-  startServer(PORT);
+  if (!useCloudMappings) startServer(PORT);
 
-  if (!process.env.DEBUG_NO_KEEPALIVE) {
+  if (!useCloudMappings && !process.env.DEBUG_NO_KEEPALIVE) {
     setInterval(() => {
       if (!listeningFlag) {
         console.warn("[watchdog] Server lost connection state!");
@@ -1565,8 +1669,14 @@ if (require.main === module) {
   }
 }
 
+const apiHandler = require("firebase-functions/v2/https").onRequest(
+  { secrets: ["ADMIN_USERNAME", "ADMIN_PASSWORD", "ADMIN_TOKEN_SECRET"] },
+  app,
+);
+
 module.exports = {
   app,
+  api: apiHandler,
   createGenericNutrition,
   parseFatSecretPageHtml,
   shouldUseFatSecretScrapeFallback,

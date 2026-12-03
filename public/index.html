@@ -4,12 +4,31 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="referrer" content="no-referrer" />
-    <title>Worthington Nutrition</title>
-    <script>
-      window.MENU_API_URL = "https://worthingtonnutrition.onrender.com";
-    </script>
+    <meta
+      name="description"
+      content="Search Worthington Nutrition's product menu, view product details, and open FatSecret or saved manual nutrition information."
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#002855" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Worthington Nutrition" />
+    <meta property="og:title" content="Worthington Online Nutrition Menu" />
+    <meta
+      property="og:description"
+      content="Search products and view nutrition information for the Worthington menu."
+    />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Worthington Online Nutrition Menu" />
+    <meta
+      name="twitter:description"
+      content="Search products and view nutrition information for the Worthington menu."
+    />
+    <link rel="canonical" href="https://worthingtonnutrition.web.app/" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+    <title>Worthington Online Nutrition Menu</title>
     <link rel="stylesheet" href="./styles.css" />
     <link rel="icon" href="./favicon.ico" />
+    <link rel="manifest" href="./manifest.webmanifest" />
   </head>
   <body>
     <header>
@@ -24,7 +43,12 @@
         />
       </div>
 
-      <div id="menu-container"></div>
+      <div id="menu-container" aria-live="polite">
+        <div class="loading-state" role="status" aria-label="Loading products">
+          <span class="loading-spinner" aria-hidden="true"></span>
+          <span>Loading products...</span>
+        </div>
+      </div>
     </section>
 
     <div id="popup" class="popup hidden">
@@ -56,9 +80,59 @@
         </div>
       </div>
     </div>
+    <script type="module">
+      import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+      import {
+        getDatabase,
+        ref,
+        get,
+        set,
+        update,
+        remove,
+        onValue,
+      } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+      import {
+        getAuth,
+        signInWithEmailAndPassword,
+        onAuthStateChanged,
+        signOut,
+      } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
-    <script src="./api-config.js?v=20261001-1"></script>
-    <script type="module" src="./index.js?v=20261001-1"></script>
-    <script src="./extension-overlay.js?v=20261001-2"></script>
+      const firebaseConfig = {
+        apiKey: "AIzaSyB-sKU-7-JWFPHHpxALK4B9_N21HHkZH6Y",
+        authDomain: "worthingtonnutrition.firebaseapp.com",
+        databaseURL: "https://worthingtonnutrition-default-rtdb.firebaseio.com",
+        projectId: "worthingtonnutrition",
+        storageBucket: "worthingtonnutrition.firebasestorage.app",
+        messagingSenderId: "900101691537",
+        appId: "1:900101691537:web:869b08cedbdb46e38bc730",
+      };
+
+      window.firebaseReady = (async () => {
+        const app = initializeApp(firebaseConfig);
+        window.db = getDatabase(app);
+        window.auth = getAuth(app);
+        window.fb = {
+          ref,
+          get,
+          set,
+          update,
+          remove,
+          onValue,
+          signInWithEmailAndPassword,
+          onAuthStateChanged,
+          signOut,
+        };
+        window.authReady = new Promise((resolve) => {
+          let unsubscribe;
+          unsubscribe = onAuthStateChanged(window.auth, (user) => {
+            unsubscribe();
+            resolve(user);
+          });
+        });
+      })();
+    </script>
+    <script type="module" src="./index.js?v=20261201-3"></script>
+    <script src="./extension-overlay.js?v=20261201-2"></script>
   </body>
 </html>

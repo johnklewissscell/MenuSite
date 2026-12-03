@@ -152,6 +152,34 @@ header h1 {
   padding: 0 20px 72px;
 }
 
+.loading-state {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 220px;
+  color: var(--muted);
+  font-weight: 650;
+}
+
+.loading-spinner,
+.image-spinner {
+  width: 42px;
+  height: 42px;
+  border: 4px solid rgba(0, 40, 85, 0.14);
+  border-top-color: var(--blue);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .everything-else {
   margin-top: 70px;
 }
@@ -199,6 +227,17 @@ header h1 {
   aspect-ratio: 1 / 1;
   padding: 28px;
   background: #fff;
+}
+
+.image-spinner {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  border-width: 3px;
+}
+
+.image-wrapper.image-loaded .image-spinner {
+  display: none;
 }
 
 .image-wrapper::after {
@@ -515,6 +554,31 @@ header h1 {
   text-align: left;
 }
 
+.nutrition-choice {
+  padding: 12px 0 18px;
+}
+
+.nutrition-choice-prompt {
+  margin: 0 0 24px;
+  color: #304156;
+  font-size: 1rem;
+  font-weight: 650;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.nutrition-choice-actions {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 360px);
+  margin: 0 auto;
+}
+
+.nutrition-choice-actions .nutrition-btn {
+  width: 100%;
+  min-height: 48px;
+}
+
 .nutrition-title {
   margin-bottom: 4px;
   color: #071527;
@@ -557,6 +621,210 @@ header h1 {
 
 .nutrition-link a:hover {
   text-decoration: underline;
+}
+
+.nutrition-link .nutrition-btn {
+  color: #fff;
+  text-decoration: none;
+}
+
+.nutrition-label {
+  width: min(100%, 440px);
+  margin: 0 auto;
+  padding: 18px 20px 14px;
+  color: #101820;
+  background: #fff;
+  border: 2px solid #18212b;
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.1);
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 0.94rem;
+  line-height: 1.35;
+}
+
+.label-title {
+  margin: 0;
+  color: #0b1724;
+  font-size: 2rem;
+  font-weight: 900;
+  letter-spacing: -0.045em;
+  line-height: 1.05;
+}
+
+.label-divider {
+  width: 100%;
+  background: #18212b;
+}
+
+.label-divider.thick {
+  height: 7px;
+  margin: 8px 0 5px;
+}
+
+.label-divider.medium {
+  height: 4px;
+  margin: 5px 0;
+}
+
+.label-divider.thin {
+  height: 1px;
+  background: #cbd3dc;
+}
+
+.label-row,
+.label-section-heading,
+.label-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.label-row {
+  min-height: 30px;
+  padding: 5px 0;
+}
+
+.label-row.indent {
+  padding-left: 18px;
+}
+
+.label-row .nutrient-name {
+  min-width: 0;
+}
+
+.nutrient-amount,
+.nutrient-dv {
+  flex: 0 0 auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.nutrient-dv {
+  min-width: 52px;
+  font-weight: 800;
+}
+
+.label-header {
+  color: #334155;
+  font-size: 0.77rem;
+  font-weight: 750;
+}
+
+.calories-row {
+  min-height: 50px;
+  font-size: 1.4rem;
+  font-weight: 900;
+}
+
+.calories-title {
+  font-size: 1.27rem;
+}
+
+.calories-val {
+  font-size: 1.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.label-section-heading {
+  padding: 8px 0 4px;
+  font-size: 0.76rem;
+  font-weight: 850;
+  text-transform: uppercase;
+}
+
+.label-section-heading span {
+  min-width: 78px;
+  color: #475569;
+  text-align: right;
+  text-transform: none;
+}
+
+.serving-size {
+  font-size: 0.9rem;
+}
+
+.serving-size > span:last-child {
+  text-align: right;
+}
+
+@media (max-width: 520px) {
+  .nutrition-label {
+    padding: 15px 14px 12px;
+    font-size: 0.9rem;
+  }
+
+  .label-title {
+    font-size: 1.8rem;
+  }
+}
+
+.manual-nutrition-form {
+  display: grid;
+  gap: 14px;
+  padding: 8px 0;
+  color: #071527;
+}
+
+.manual-nutrition-form h3 {
+  margin: 0;
+}
+
+.manual-nutrition-serving,
+.manual-nutrition-field {
+  display: grid;
+  gap: 5px;
+  color: #304156;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.manual-nutrition-serving input,
+.manual-nutrition-field input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  color: #071527;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font: inherit;
+}
+
+.manual-nutrition-field small {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.manual-nutrition-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+.manual-nutrition-form .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.manual-nutrition-form .nutrition-btn.secondary {
+  color: #0f172a;
+  background: #f1f5f9;
+  box-shadow: none;
+}
+
+#manual-nutrition-message {
+  min-height: 1.2em;
+  color: #b91c1c;
+  font-size: 0.9rem;
+}
+
+@media (max-width: 520px) {
+  .manual-nutrition-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .confirm-actions {
@@ -630,5 +898,3 @@ header h1 {
     flex-direction: column;
   }
 }
-
-

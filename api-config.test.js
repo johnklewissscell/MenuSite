@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { getApiOriginCandidates, getApiUrls } = require('./public/api-config');
-const { app, parseFatSecretPageHtml } = require('./public/fatsecret-server/server');
+const { app, parseFatSecretPageHtml } = require('./fatsecret-server/server');
 
 async function fetchJsonFromApp(pathname) {
   const server = app.listen(0);

@@ -10,9 +10,9 @@
     "wn-scrape-amazon": "scraper/amazon.js"
   },
   "dependencies": {
-    "express": "^4.18.2",
+    "cheerio": "^1.0.0-rc.12",
     "dotenv": "^16.0.0",
-    "node-fetch": "^2.6.7",
-    "cheerio": "^1.0.0-rc.12"
+    "express": "^4.18.2",
+    "node-fetch": "^2.6.7"
   }
 }

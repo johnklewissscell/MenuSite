@@ -1,36 +1,178 @@
 (function () {
-  function getApiDefault() {
-    return (typeof window !== "undefined" && window.MENU_API_URL) || "";
+  const NO_IMAGE_PLACEHOLDER =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 300'%3E%3Crect width='300' height='300' fill='%23f1f5f9'/%3E%3Cpath d='M85 190l45-50 35 38 24-25 35 37H85z' fill='%23cbd5e1'/%3E%3Ccircle cx='185' cy='105' r='17' fill='%23cbd5e1'/%3E%3C/svg%3E";
+
+  async function ensureFirebaseReady() {
+    if (window.firebaseReady) await window.firebaseReady;
+    if (window.authReady) await window.authReady;
+    if (!window.fb || !window.auth || !window.db) {
+      throw new Error(
+        "Firebase could not be initialized. Reload and try again.",
+      );
+    }
   }
 
-  async function fetchJSONWithFallback(path, opts) {
-    const urls = window.MenuSiteApi?.getApiUrls
-      ? window.MenuSiteApi.getApiUrls(path)
-      : [];
-    const apiDefault = getApiDefault();
-    if (apiDefault) urls.unshift(apiDefault + path);
-    if (!urls.includes(path)) urls.push(path);
-    const requestOptions = { ...(opts || {}), headers: { ...(opts?.headers || {}) } };
-    const token = sessionStorage.getItem("menu_admin_token");
-    if (token && (path.startsWith("/admin/") || ["POST", "DELETE"].includes(String(requestOptions.method || "GET").toUpperCase()))) {
-      requestOptions.headers.Authorization = `Bearer ${token}`;
+  async function prepareProductImage(file) {
+    if (!file || !file.type.startsWith("image/")) {
+      throw new Error("Choose an image file.");
     }
-    for (const u of urls) {
+    if (file.size > 12 * 1024 * 1024) {
+      throw new Error("Choose an image smaller than 12 MB.");
+    }
+    if (typeof createImageBitmap !== "function") {
+      throw new Error("Image resizing is not supported in this browser.");
+    }
+
+    const bitmap = await createImageBitmap(file);
+    try {
+      const maxSide = 640;
+      const scale = Math.min(
+        1,
+        maxSide / Math.max(bitmap.width, bitmap.height),
+      );
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Could not resize the selected image.");
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+
+      const blob = await new Promise((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", 0.76),
+      );
+      if (!blob) throw new Error("Could not encode the selected image.");
+      if (blob.size > 350 * 1024) {
+        throw new Error(
+          "Compressed image is still too large. Choose a smaller image.",
+        );
+      }
+
+      return await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () =>
+          reject(new Error("Could not read the resized image."));
+        reader.readAsDataURL(blob);
+      });
+    } finally {
+      bitmap.close?.();
+    }
+  }
+
+  async function saveProductImage(upc, file) {
+    await ensureFirebaseReady();
+    if (!window.auth.currentUser) throw new Error("Log in first.");
+
+    const image = await prepareProductImage(file);
+    const productRef = window.fb.ref(window.db, `mappings/${upc}`);
+    const snapshot = await window.fb.get(productRef);
+    if (!snapshot.exists())
+      throw new Error("This product is no longer in the database.");
+    const mapping = snapshot.val() || {};
+    try {
+      await window.fb.set(
+        window.fb.ref(window.db, `productImages/${upc}`),
+        image,
+      );
+      return { image, storage: "productImages" };
+    } catch (imageNodeError) {
+      // Older database rules may only grant authenticated writes under /mappings.
       try {
-        const res = await fetch(u, requestOptions);
-        const text = await res.text();
-        if (!res.ok) throw new Error("Status " + res.status);
-        const trimmed = (text || "").trim();
-        if (trimmed.startsWith("<")) throw new Error("HTML response");
-        try {
-          return JSON.parse(trimmed);
-        } catch (e) {
-          throw new Error("Invalid JSON");
+        if (mapping.data && typeof mapping.data === "object") {
+          await window.fb.update(
+            window.fb.ref(window.db, `mappings/${upc}/data`),
+            { image, images: [image] },
+          );
+        } else {
+          await window.fb.update(productRef, { image, images: [image] });
         }
-      } catch (e) {
+        return { image, storage: "mapping" };
+      } catch (mappingError) {
+        const code =
+          mappingError.code || imageNodeError.code || "permission-denied";
+        throw new Error(
+          `Firebase denied saving the image (${code}). Allow authenticated writes to /productImages or /mappings in Realtime Database rules.`,
+        );
       }
     }
-    throw new Error("All fetch attempts failed");
+  }
+
+  function displayUploadedImage(upc, image) {
+    const product = (window.allProducts || []).find((item) => item.UPC === upc);
+    if (product) {
+      product.productImg = image;
+      product.IMAGES = image;
+    }
+    const imageElement = document.querySelector(
+      `.menu-item[data-upc="${upc}"] .product-img`,
+    );
+    if (imageElement) {
+      imageElement.dataset.refreshAttempted = "1";
+      imageElement.src = image;
+      imageElement.parentElement?.classList.remove("image-loaded");
+    }
+  }
+
+  async function migrateLegacyProductImages(mappings) {
+    if (!window.auth?.currentUser) return;
+    const entries = Object.entries(mappings || {}).flatMap(([upc, mapping]) => {
+      const nested = mapping?.data && typeof mapping.data === "object";
+      const data = nested ? mapping.data : mapping || {};
+      const imageValues = Array.isArray(data.images)
+        ? data.images
+        : typeof data.images === "string"
+          ? [data.images]
+          : [];
+      const image =
+        (typeof data.image === "string" && data.image.startsWith("data:image/")
+          ? data.image
+          : "") ||
+        imageValues.find(
+          (value) =>
+            typeof value === "string" && value.startsWith("data:image/"),
+        );
+      return image ? [{ upc, image, nested, data }] : [];
+    });
+    if (!entries.length) return;
+
+    await Promise.all(
+      entries.map(({ upc, image }) =>
+        window.fb.set(window.fb.ref(window.db, `productImages/${upc}`), image),
+      ),
+    );
+    const cleanup = {};
+    for (const { upc, nested, data } of entries) {
+      const remainingImages = (
+        Array.isArray(data.images)
+          ? data.images
+          : typeof data.images === "string"
+            ? [data.images]
+            : []
+      ).filter(
+        (value) =>
+          !(typeof value === "string" && value.startsWith("data:image/")),
+      );
+      const prefix = nested ? `${upc}/data/` : `${upc}/`;
+      if (
+        typeof data.image === "string" &&
+        data.image.startsWith("data:image/")
+      ) {
+        cleanup[`${prefix}image`] = null;
+      }
+      if (Array.isArray(data.images) || typeof data.images === "string") {
+        cleanup[`${prefix}images`] = remainingImages.length
+          ? remainingImages
+          : null;
+      }
+    }
+    try {
+      await window.fb.update(window.fb.ref(window.db, "mappings"), cleanup);
+    } catch (error) {
+      console.warn(
+        "Could not remove legacy inline product images:",
+        error.message,
+      );
+    }
   }
 
   function css() {
@@ -88,7 +230,7 @@
     loginModal.innerHTML = `
       <h3>Admin Login</h3>
       <form id="ext-login-form">
-        <input id="ext-login-username" name="username" autocomplete="username" placeholder="Username" required />
+        <input id="ext-login-username" name="username" autocomplete="username" placeholder="Email or username" required />
         <input id="ext-login-password" name="password" type="password" autocomplete="current-password" placeholder="Password" required />
         <button class="ext-btn" type="submit">Log in</button>
         <div id="ext-login-message" role="status" style="margin-top:8px;color:#b91c1c;font-size:13px"></div>
@@ -121,40 +263,56 @@
       </div>
     `;
     document.body.appendChild(modal);
-    document.getElementById("ext-login-form").addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const message = document.getElementById("ext-login-message");
-      const submit = event.currentTarget.querySelector('button[type="submit"]');
-      submit.disabled = true;
-      message.textContent = "Checking credentials…";
-      try {
-        const result = await fetchJSONWithFallback("/admin/login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            username: document.getElementById("ext-login-username").value,
-            password: document.getElementById("ext-login-password").value,
-          }),
-        });
-        if (!result?.token) throw new Error("Login failed");
-        sessionStorage.setItem("menu_admin_token", result.token);
+    document
+      .getElementById("ext-login-form")
+      .addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const message = document.getElementById("ext-login-message");
+        const submit = event.currentTarget.querySelector(
+          'button[type="submit"]',
+        );
+        submit.disabled = true;
+        message.textContent = "Checking credentials…";
+        try {
+          await ensureFirebaseReady();
+          const email = document
+            .getElementById("ext-login-username")
+            .value.trim();
+          const password = document.getElementById("ext-login-password").value;
+          const fullEmail = email.includes("@")
+            ? email
+            : `${email}@worthingtonnutrition.com`;
+
+          await window.fb.signInWithEmailAndPassword(
+            window.auth,
+            fullEmail,
+            password,
+          );
+          loginModal.style.display = "none";
+          modal.style.display = "block";
+          localStorage.setItem("ext_modal_open", "1");
+          document.getElementById("ext-login-password").value = "";
+          setTimeout(loadMappings, 80);
+        } catch (error) {
+          const errorCode = error.code || error.message || "unknown error";
+          message.textContent = `Login failed (${errorCode}). Use the Firebase Authentication email and password; usernames are treated as @worthingtonnutrition.com.`;
+        } finally {
+          submit.disabled = false;
+        }
+      });
+    document
+      .getElementById("ext-logout")
+      .addEventListener("click", async () => {
+        try {
+          await ensureFirebaseReady();
+          await window.fb.signOut(window.auth);
+        } catch (error) {
+          console.error("Firebase logout failed:", error);
+        }
+        localStorage.removeItem("ext_modal_open");
+        modal.style.display = "none";
         loginModal.style.display = "none";
-        modal.style.display = "block";
-        localStorage.setItem("ext_modal_open", "1");
-        document.getElementById("ext-login-password").value = "";
-        setTimeout(loadMappings, 80);
-      } catch (error) {
-        message.textContent = "Login failed. Check the username and password, or server configuration.";
-      } finally {
-        submit.disabled = false;
-      }
-    });
-    document.getElementById("ext-logout").addEventListener("click", () => {
-      sessionStorage.removeItem("menu_admin_token");
-      localStorage.removeItem("ext_modal_open");
-      modal.style.display = "none";
-      loginModal.style.display = "none";
-    });
+      });
     ensureDuplicatePopup();
     document
       .getElementById("ext-add")
@@ -166,7 +324,7 @@
     if (topExpiryBtn) {
       topExpiryBtn.addEventListener("click", async () => {
         const val = prompt(
-          "Set expiry date for THIS product (YYYY-MM-DD) or re-add with no exp. date to remove the expiration",
+          "Set expiry date for THIS product (YYYY-MM-DD) or type 'NONE' to remove the expiration",
         );
         if (val === null) return;
         const v = (val || "").trim();
@@ -180,13 +338,22 @@
         }
 
         try {
-          const lm = getLocalMappings();
-          if (!lm[upc]) lm[upc] = { source: "local", data: {} };
-          const dataObj = Object.assign({}, lm[upc].data || {});
+          await ensureFirebaseReady();
+          if (!window.auth.currentUser) throw new Error("Log in first.");
+          const snapshot = await window.fb.get(
+            window.fb.ref(window.db, `mappings/${upc}`),
+          );
+          const serverMapping = snapshot.exists() ? snapshot.val() : {};
+          const localMapping = getLocalMappings()[upc] || {};
+          const dataObj = {
+            ...(serverMapping.data || serverMapping),
+            ...(localMapping.data || {}),
+          };
 
           if (v.toUpperCase() === "NONE") {
             if (dataObj._expiresAt) delete dataObj._expiresAt;
-            if (lm[upc] && lm[upc]._expiresAt) delete lm[upc]._expiresAt;
+            if (serverMapping._expiresAt) delete serverMapping._expiresAt;
+            if (localMapping._expiresAt) delete localMapping._expiresAt;
           } else {
             const d = new Date(v);
             if (isNaN(d.getTime())) {
@@ -199,26 +366,15 @@
           if (!dataObj._insertedAt)
             dataObj._insertedAt = new Date().toISOString();
 
-          // try saving to server, fallback to local
-          let saved = false;
-          try {
-            const body = await fetchJSONWithFallback("/mappings", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ upc, data: dataObj }),
-            });
-            if (body && body.ok) saved = true;
-          } catch (e) {
-            saved = false;
-          }
-
-          if (!saved) {
-            lm[upc].data = dataObj;
-            saveLocalMappings(lm);
-            alert("Expiry saved locally.");
-          } else {
-            alert("Expiry saved to server.");
-          }
+          await window.fb.set(window.fb.ref(window.db, `mappings/${upc}`), {
+            source:
+              serverMapping.source || localMapping.source || "manual product",
+            data: dataObj,
+          });
+          const lm = getLocalMappings();
+          delete lm[upc];
+          saveLocalMappings(lm);
+          alert("Expiry saved to Realtime Database.");
 
           loadMappings();
           if (v.toUpperCase() === "NONE") {
@@ -246,16 +402,11 @@
         document.getElementById("ext-login-password").value = "";
         return;
       }
-      const token = sessionStorage.getItem("menu_admin_token");
       let authenticated = false;
-      if (token) {
-        try {
-          await fetchJSONWithFallback("/admin/session");
-          authenticated = true;
-        } catch (e) {
-          sessionStorage.removeItem("menu_admin_token");
-        }
-      }
+      try {
+        await ensureFirebaseReady();
+        authenticated = Boolean(window.auth.currentUser);
+      } catch (e) {}
       if (!authenticated) {
         loginModal.style.display = "block";
         document.getElementById("ext-login-username").focus();
@@ -272,14 +423,16 @@
         const pre = document.getElementById("ext-debug");
         if (pre) pre.textContent = dbgSaved;
       }
-      if (wasOpen === "1" && sessionStorage.getItem("menu_admin_token")) {
-        fetchJSONWithFallback("/admin/session").then(() => {
-          modal.style.display = "block";
-          setTimeout(loadMappings, 80);
-        }).catch(() => {
-          sessionStorage.removeItem("menu_admin_token");
-          localStorage.removeItem("ext_modal_open");
-        });
+      if (wasOpen === "1") {
+        ensureFirebaseReady()
+          .then(() => {
+            if (!window.auth.currentUser) return;
+            modal.style.display = "block";
+            setTimeout(loadMappings, 80);
+          })
+          .catch(() => {
+            localStorage.removeItem("ext_modal_open");
+          });
       }
     } catch (e) {}
   }
@@ -333,14 +486,15 @@
   }
 
   async function mappingExists(upc) {
-    const local = getLocalMappings();
-    if (local[upc]) return true;
-
     try {
-      const serverMappings = await fetchJSONWithFallback("/mappings");
-      if (!serverMappings) return false;
+      await ensureFirebaseReady();
       const variants = generateUPCVariants(upc);
-      return variants.some((variant) => Boolean(serverMappings[variant]));
+      const snapshots = await Promise.all(
+        variants.map((variant) =>
+          window.fb.get(window.fb.ref(window.db, `mappings/${variant}`)),
+        ),
+      );
+      return snapshots.some((snapshot) => snapshot.exists());
     } catch (e) {
       return false;
     }
@@ -373,89 +527,129 @@
       if (!ok) return;
     }
 
-    const expireValRaw =
-      (document.getElementById("ext-expire") &&
-        document.getElementById("ext-expire").value) ||
-      "";
-
-    const expireVal = String(expireValRaw).trim().toUpperCase();
-
-    const data = {
-      product_name: name || undefined,
-      brands: brand || undefined,
-    };
-
-    const existing = getLocalMappings()[upc];
-    if (existing && existing.data && existing.data._insertedAt) {
-      data._insertedAt = existing.data._insertedAt;
-    } else {
-      data._insertedAt = new Date().toISOString();
-    }
-
-    if (expireVal === "NONE") {
-      delete data._expiresAt;
-    } else if (expireVal) {
-      try {
-        const d = new Date(expireVal);
-        if (!isNaN(d.getTime())) {
-          data._expiresAt = d.toISOString();
-        }
-      } catch (e) {}
-    }
-
-    Object.keys(data).forEach((k) => data[k] === undefined && delete data[k]);
-
     try {
-      let saved = false;
-      try {
-        const body = await fetchJSONWithFallback("/mappings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ upc, data }),
+      await ensureFirebaseReady();
+      if (!window.auth.currentUser) throw new Error("Log in first.");
+      const currentSnapshot = await window.fb.get(
+        window.fb.ref(window.db, `mappings/${upc}`),
+      );
+      const existingMapping = currentSnapshot.exists()
+        ? currentSnapshot.val()
+        : {};
+
+      const existingData = existingMapping.data || existingMapping || {};
+      const data = {
+        ...existingData,
+        UPC: upc,
+        barcode: upc,
+        product_name:
+          name || existingData.product_name || existingData.title || "",
+        brands: brand || existingData.brands || existingData.brand_name || "",
+        _insertedAt: existingData._insertedAt || new Date().toISOString(),
+      };
+
+      const expireValRaw =
+        (document.getElementById("ext-expire") &&
+          document.getElementById("ext-expire").value) ||
+        "";
+      const expireVal = String(expireValRaw).trim().toUpperCase();
+      if (expireVal === "NONE") {
+        delete data._expiresAt;
+      } else if (expireVal) {
+        const expiryDate = new Date(expireVal);
+        if (!isNaN(expiryDate.getTime()))
+          data._expiresAt = expiryDate.toISOString();
+      }
+
+      const persistMapping = async () => {
+        await ensureFirebaseReady();
+        if (!window.auth.currentUser) throw new Error("Admin login required");
+        await window.fb.set(window.fb.ref(window.db, `mappings/${upc}`), {
+          source: "manual product",
+          data,
         });
-        if (body && body.ok) saved = true;
-      } catch (e) {
-        saved = false;
-      }
+        const result = { ok: true };
+        if (!result?.ok)
+          throw new Error("The database did not confirm the save.");
+        return true;
+      };
 
-      if (!saved) {
-        const lm = getLocalMappings();
-        lm[upc] = { source: "local", data };
-        saveLocalMappings(lm);
-        if (msg) msg.textContent = "Saved mapping locally.";
-      } else {
-        if (msg) msg.textContent = "Saved mapping to server.";
-      }
-
-      loadMappings();
+      let saved = await persistMapping();
+      if (msg) msg.textContent = "Saved product to database.";
 
       const j = await fetchProductForUPC(upc, data);
+      const product = j?.found && j.product ? j.product : {};
+      const productImages = Array.isArray(product.images)
+        ? product.images.filter(
+            (image) => typeof image === "string" && image.trim(),
+          )
+        : product.images
+          ? [product.images]
+          : [];
+      const catalogUrl = window.productCatalog?.[upc]?.[2] || "";
+      const lookedUpName =
+        product.product_name || product.food_name || product.title || "";
+      const usableLookedUpName = /^(unknown(?: product)?|product)$/i.test(
+        lookedUpName.trim(),
+      )
+        ? ""
+        : lookedUpName;
+      const productName =
+        name || usableLookedUpName || data.product_name || `UPC ${upc}`;
+      const productBrand =
+        brand ||
+        product.brands ||
+        product.brand_name ||
+        product.manufacturer ||
+        data.brands;
+      const foodUrl =
+        product.food_url ||
+        product.fatsecret_url ||
+        data.food_url ||
+        catalogUrl ||
+        (productName
+          ? `https://foods.fatsecret.com/calories-nutrition/search?q=${encodeURIComponent([productBrand, productName].filter(Boolean).join(" "))}`
+          : "");
+      const productUrl =
+        product.product_url || product.url || data.product_url || "";
+
+      data.product_name = productName || `UPC ${upc}`;
+      data.brands = productBrand || "";
+      data.brand_name = productBrand || "";
+      data.description =
+        product.description ||
+        product.generic_name ||
+        product.ingredients_text ||
+        data.description ||
+        "";
+      const existingImages = Array.isArray(data.images)
+        ? data.images
+        : typeof data.images === "string" && data.images
+          ? [data.images]
+          : [];
+      data.images = productImages.length ? productImages : existingImages;
+      data.image = product.image || data.image || data.images[0] || "";
+      if (foodUrl) data.food_url = foodUrl;
+      if (productUrl) data.product_url = productUrl;
+      if (productUrl || foodUrl || data.url)
+        data.url = productUrl || foodUrl || data.url;
+      if (j?.source) data.product_source = j.source;
+
+      const enrichedSaved = await persistMapping();
+      saved = saved || enrichedSaved;
+      if (msg) msg.textContent = "Saved product details to database.";
+      loadMappings();
+
       if (j && j.found) {
-        insertProductToPageFromProduct(j.product, upc);
+        insertProductToPageFromProduct({ ...product, ...data }, upc);
         if (msg)
           msg.textContent = "Added to page. Source: " + (j.source || "unknown");
         setDebug(j);
       } else {
-        if (
-          data &&
-          (data.product_name || (data.images && data.images.length))
-        ) {
-          insertProductToPageFromProduct(
-            {
-              product_name: data.product_name || "",
-              brands: data.brands || "",
-              images: data.images || [],
-            },
-            upc,
-          );
-          if (msg)
-            msg.textContent = "Saved mapping and inserted manual data to page.";
-        } else {
-          if (msg)
-            msg.textContent = saved
-              ? "Saved mapping but product lookup returned not found."
-              : "Saved locally but product lookup returned not found.";
-        }
+        insertProductToPageFromProduct(data, upc);
+        if (msg)
+          msg.textContent =
+            "Saved product to database and added it to the page.";
         setDebug(j || {});
       }
 
@@ -478,12 +672,15 @@
     try {
       let data = null;
       try {
-        data = await fetchJSONWithFallback("/mappings");
+        await ensureFirebaseReady();
+        const snapshot = await window.fb.get(
+          window.fb.ref(window.db, "mappings"),
+        );
+        data = snapshot.exists() ? snapshot.val() : {};
       } catch (e) {
         data = null;
       }
-      const local = getLocalMappings();
-      const merged = Object.assign({}, data || {}, local || {});
+      const merged = Object.assign({}, data || {});
       const now = Date.now();
       for (const upc of Object.keys(merged || {})) {
         const m = merged[upc];
@@ -496,22 +693,26 @@
           const t = Date.parse(expires);
           if (!isNaN(t) && t < now) {
             try {
-              await fetchJSONWithFallback(
-                "/mappings?upc=" + encodeURIComponent(upc),
-                { method: "DELETE" },
-              );
-            } catch (e) {
-              const lm = getLocalMappings();
-              if (lm[upc]) {
-                delete lm[upc];
-                saveLocalMappings(lm);
+              await ensureFirebaseReady();
+              if (window.auth.currentUser) {
+                await window.fb.remove(
+                  window.fb.ref(window.db, `mappings/${upc}`),
+                );
               }
+            } catch (e) {}
+            const lm = getLocalMappings();
+            if (lm[upc]) {
+              delete lm[upc];
+              saveLocalMappings(lm);
             }
             delete merged[upc];
           }
         }
       }
       await renderMappings(merged || {});
+      migrateLegacyProductImages(merged).catch((error) => {
+        console.warn("Legacy image migration failed:", error.message);
+      });
     } catch (e) {
       if (list)
         list.textContent = "Failed to load mappings: " + (e.message || e);
@@ -558,7 +759,7 @@
     const table = document.createElement("table");
     const thead = document.createElement("thead");
     thead.innerHTML =
-      '<tr><th style="width:22%">UPC</th><th>Product</th><th style="width:18%">Inserted</th><th style="width:14%">Expires</th><th style="width:120px"></th></tr>';
+      '<tr><th style="width:22%">UPC</th><th>Product</th><th style="width:18%">Inserted</th><th style="width:14%">Expires</th><th style="width:190px"></th></tr>';
     table.appendChild(thead);
     const tbody = document.createElement("tbody");
     for (const upc of rows) {
@@ -584,34 +785,72 @@
         : "";
       tr.innerHTML = `<td style="font-weight:700">${upc}</td><td class="ext-prod-cell">${name}<div style="color:#666;font-size:12px">${brand}</div></td><td class="ext-inserted-cell">${insertedShort}</td><td class="ext-expires-cell">${expiresShort}</td><td style="text-align:right"></td>`;
       const actionsCell = tr.querySelector("td:last-child");
+      actionsCell.style.whiteSpace = "nowrap";
+
+      const uploadInput = document.createElement("input");
+      uploadInput.type = "file";
+      uploadInput.accept = "image/*";
+      uploadInput.hidden = true;
+      uploadInput.setAttribute(
+        "aria-label",
+        `Choose an image for ${name || upc}`,
+      );
+      const btnUpload = document.createElement("button");
+      btnUpload.type = "button";
+      btnUpload.className = "ext-btn secondary";
+      btnUpload.textContent = "Upload image";
+      btnUpload.title = "Upload an image saved with this product";
+      btnUpload.onclick = () => uploadInput.click();
+      uploadInput.onchange = async () => {
+        const file = uploadInput.files?.[0];
+        if (!file) return;
+        btnUpload.disabled = true;
+        btnUpload.textContent = "Saving…";
+        try {
+          const savedImage = await saveProductImage(upc, file);
+          displayUploadedImage(upc, savedImage.image);
+          btnUpload.textContent = "Image saved";
+          loadMappings();
+        } catch (error) {
+          alert(error.message || "Could not save product image.");
+          btnUpload.textContent = "Upload image";
+        } finally {
+          uploadInput.value = "";
+          btnUpload.disabled = false;
+        }
+      };
+      actionsCell.appendChild(uploadInput);
+      actionsCell.appendChild(btnUpload);
 
       const btnDel = document.createElement("button");
       btnDel.type = "button";
       btnDel.className = "ext-btn";
-      btnDel.style.marginLeft = "8px";
+      btnDel.style.marginLeft = "6px";
       btnDel.textContent = "Delete";
       btnDel.onclick = async () => {
         try {
           let deleted = false;
           try {
-            const r = await fetchJSONWithFallback(
-              "/mappings?upc=" + encodeURIComponent(upc),
-              { method: "DELETE" },
+            await ensureFirebaseReady();
+            if (!window.auth.currentUser)
+              throw new Error("Admin login required");
+            await window.fb.remove(window.fb.ref(window.db, `mappings/${upc}`));
+            await window.fb.remove(
+              window.fb.ref(window.db, `productImages/${upc}`),
             );
+            const r = { ok: true };
             if (r && r.ok) deleted = true;
           } catch (e) {
             deleted = false;
           }
-          if (!deleted) {
-            const lm = getLocalMappings();
-            if (lm[upc]) {
-              delete lm[upc];
-              saveLocalMappings(lm);
-              deleted = true;
-            }
+          const lm = getLocalMappings();
+          if (lm[upc]) {
+            delete lm[upc];
+            saveLocalMappings(lm);
           }
           if (deleted) loadMappings();
-          else alert("Delete failed");
+          else
+            alert("Delete successful: product was removed from the database.");
         } catch (e) {
           alert("Delete failed: " + (e.message || e));
         }
@@ -621,9 +860,10 @@
       if (!name || name === `UPC ${upc}`) {
         (async function fill() {
           try {
-            const res = await fetchJSONWithFallback(
-              "/product?upc=" + encodeURIComponent(upc),
-            );
+            const result = await fetchProductForUPC(upc, mappingObj);
+            const res = result?.found
+              ? { found: true, product: result.product }
+              : null;
             if (res && res.found && res.product) {
               const prod = res.product;
               const prodName =
@@ -674,77 +914,6 @@
     }
   }
 
-  function showManualAssist(upc) {
-    const existing = document.getElementById("ext-assist");
-    if (existing) existing.remove();
-    const modal = document.getElementById("ext-overlay-modal");
-    if (!modal) return;
-    const wrapper = document.createElement("div");
-    wrapper.id = "ext-assist";
-    wrapper.style.marginTop = "10px";
-    wrapper.innerHTML = `
-      <div style="font-weight:700;margin-bottom:6px">Manual mapping assistant</div>
-      <div style="display:flex;gap:8px">
-        <button id="ext-search-web" class="ext-btn secondary">Search web</button>
-        <button id="ext-upload-image" class="ext-btn">Upload image</button>
-        <button id="ext-enter-name" class="ext-btn">Enter name</button>
-      </div>
-      <div id="ext-assist-msg" style="margin-top:8px;color:#333;font-size:13px"></div>
-    `;
-    modal.appendChild(wrapper);
-    document.getElementById("ext-search-web").onclick = () => {
-      window.open(
-        "https://www.google.com/search?q=" + encodeURIComponent(upc),
-        "_blank",
-      );
-    };
-    document.getElementById("ext-upload-image").onclick = async () => {
-      const input = document.createElement("input");
-      input.type = "file";
-      input.accept = "image/*";
-      input.onchange = async () => {
-        const f = input.files[0];
-        if (!f) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          const dataUrl = reader.result;
-          const lm = getLocalMappings();
-          lm[upc] = {
-            source: "local",
-            data: {
-              product_name: "",
-              images: [dataUrl],
-              _insertedAt: new Date().toISOString(),
-            },
-          };
-          saveLocalMappings(lm);
-          document.getElementById("ext-assist-msg").textContent =
-            "Image saved locally.";
-          loadMappings();
-        };
-        reader.readAsDataURL(f);
-      };
-      input.click();
-    };
-    document.getElementById("ext-enter-name").onclick = () => {
-      const name = prompt("Enter product name for UPC " + upc);
-      if (!name) return;
-      const lm = getLocalMappings();
-      lm[upc] = {
-        source: "local",
-        data: {
-          product_name: name,
-          images: [],
-          _insertedAt: new Date().toISOString(),
-        },
-      };
-      saveLocalMappings(lm);
-      document.getElementById("ext-assist-msg").textContent =
-        "Name saved locally.";
-      loadMappings();
-    };
-  }
-
   function insertProductToPageFromProduct(product, upc) {
     const firstImage =
       (product.images &&
@@ -787,7 +956,7 @@
       if (!container) return;
       const card = document.createElement("div");
       card.className = "menu-item";
-      card.innerHTML = `<div class="image-wrapper"><img src="${item.IMAGES || "https://placehold.jp/24/cccccc/ffffff/300x300.png?text=No+Image"}" class="product-img"></div><div class="info-tray"><div class="brand-name">${item.BRAND || "Generic"}</div><div class="product-name">${item.TITLE}</div></div>`;
+      card.innerHTML = `<div class="image-wrapper"><img src="${item.IMAGES || NO_IMAGE_PLACEHOLDER}" class="product-img" alt="${String([item.BRAND, item.TITLE].filter(Boolean).join(" ") || `Product UPC ${upc || "unknown"}`).replace(/[&<>"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[character])}" loading="eager" decoding="async" fetchpriority="high" onload="this.parentElement.classList.add('image-loaded');" onerror="this.src='${NO_IMAGE_PLACEHOLDER}'; this.parentElement.classList.add('image-loaded');"></div><div class="info-tray"><div class="brand-name">${item.BRAND || "Generic"}</div><div class="product-name">${item.TITLE}</div></div>`;
       container.insertBefore(card, container.firstChild);
     }
   }
@@ -871,59 +1040,6 @@
     } catch (e) {}
   }
 
-  async function lookupUPCItemDBClient(upc) {
-    const url =
-      "https://api.upcitemdb.com/prod/trial/lookup?upc=" +
-      encodeURIComponent(upc);
-    try {
-      let res = await fetch(url);
-      if (!res.ok) {
-        const prox =
-          "https://api.allorigins.win/raw?url=" + encodeURIComponent(url);
-        res = await fetch(prox);
-        if (!res.ok) return { found: false, status: res.status };
-      }
-      const raw = await res.json();
-      if (raw && raw.items && raw.items.length) {
-        const it = raw.items[0];
-        let images = [];
-        if (Array.isArray(it.images))
-          images = it.images
-            .filter(Boolean)
-            .map((i) => (typeof i === "string" ? i : i.u || ""))
-            .filter(Boolean);
-        if (!images.length && it.image) images = [it.image];
-        it.images = images;
-        it.title = it.title || it.name || it.title;
-        return { found: true, source: "UPCItemDB", data: it, raw };
-      }
-      return { found: false, source: "UPCItemDB", raw };
-    } catch (e) {
-      try {
-        const prox =
-          "https://api.allorigins.win/raw?url=" + encodeURIComponent(url);
-        const resp = await fetch(prox);
-        if (resp && resp.ok) {
-          const raw = await resp.json();
-          if (raw && raw.items && raw.items.length) {
-            const it = raw.items[0];
-            let images = [];
-            if (Array.isArray(it.images))
-              images = it.images
-                .filter(Boolean)
-                .map((i) => (typeof i === "string" ? i : i.u || ""))
-                .filter(Boolean);
-            if (!images.length && it.image) images = [it.image];
-            it.images = images;
-            it.title = it.title || it.name || it.title;
-            return { found: true, source: "UPCItemDB", data: it, raw };
-          }
-        }
-      } catch (_) {}
-      return { found: false, source: "UPCItemDB", error: e.message };
-    }
-  }
-
   async function lookupOpenFoodFactsClient(upc) {
     try {
       const res = await fetch(
@@ -941,56 +1057,6 @@
     }
   }
 
-  async function fetchAllOriginsRaw(url) {
-    try {
-      const proxy =
-        "https://api.allorigins.win/raw?url=" + encodeURIComponent(url);
-      const res = await fetch(proxy);
-      if (!res.ok) return null;
-      return await res.text();
-    } catch (e) {
-      return null;
-    }
-  }
-
-  async function lookupProductPages(upc) {
-    const candidates = [
-      `https://www.upcitemdb.com/upc/${upc}`,
-      `https://www.barcodelookup.com/${upc}`,
-      `https://www.gtinsearch.org/?query=${upc}`,
-    ];
-    for (const url of candidates) {
-      try {
-        const html = await fetchAllOriginsRaw(url);
-        if (!html) continue;
-        const parser = new DOMParser();
-        const doc = parser.parseFromString(html, "text/html");
-        const ogImage =
-          doc.querySelector('meta[property="og:image"]') ||
-          doc.querySelector('meta[name="og:image"]');
-        const ogTitle =
-          doc.querySelector('meta[property="og:title"]') ||
-          doc.querySelector('meta[name="og:title"]');
-        const title =
-          (ogTitle && ogTitle.getAttribute("content")) ||
-          (doc.querySelector("title") &&
-            doc.querySelector("title").innerText) ||
-          "";
-        const image = ogImage && ogImage.getAttribute("content");
-        if (title || image) {
-          const product = {
-            product_name: title || "",
-            brands: "",
-            images: image ? [image] : [],
-            raw_page: { url, snippet: html.substring(0, 200) },
-          };
-          return { found: true, source: "page-scrape", product };
-        }
-      } catch (e) {}
-    }
-    return { found: false };
-  }
-
   function generateUPCVariants(upc) {
     const variants = new Set();
     const s = (upc || "").trim();
@@ -1005,12 +1071,6 @@
   }
 
   async function fetchProductForUPC(upc, mappingData) {
-    try {
-      const j = await fetchJSONWithFallback(
-        "/product?upc=" + encodeURIComponent(upc),
-      );
-      if (j && j.found) return j;
-    } catch (e) {}
     const attempts = [];
     const variants = generateUPCVariants(upc);
     for (const v of variants) {
@@ -1030,26 +1090,19 @@
               (mappingData && mappingData.product_name) ||
               "",
             brands: prod.brands || (mappingData && mappingData.brands) || "",
+            description:
+              prod.generic_name ||
+              prod.ingredients_text ||
+              prod.description ||
+              "",
             images: Array.from(new Set(images)).filter(Boolean),
+            image: prod.image_front_url || prod.image_url || "",
+            product_url: prod.url || prod.product_url || "",
+            food_url: prod.food_url || "",
             raw: prod,
           };
           return { found: true, source: "OpenFoodFacts", product, attempts };
         }
-      } catch (e) {
-        attempts.push({ variant: v, error: e.message });
-      }
-    }
-    for (const v of variants) {
-      try {
-        const page = await lookupProductPages(v);
-        attempts.push({ variant: v, result: page });
-        if (page && page.found)
-          return {
-            found: true,
-            source: page.source,
-            product: page.product,
-            attempts,
-          };
       } catch (e) {
         attempts.push({ variant: v, error: e.message });
       }

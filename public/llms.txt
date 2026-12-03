@@ -1,0 +1,27 @@
+# Worthington Online Nutrition Menu
+
+> Search and browse the Worthington Nutrition product menu, open product details, and navigate to external FatSecret product pages or saved manual nutrition tables.
+
+The live menu is rendered from Firebase Realtime Database and is intended for visitors and authorized editors. Visitors can search by product name. Authorized editors can add or remove products, upload images, set expiry dates, save manual nutrition tables, and choose whether a saved table or a FatSecret link is used for a product.
+
+## Primary page
+
+- / — searchable Worthington Nutrition product menu
+
+## Product behavior
+
+- Product membership comes from the `mappings` node in Firebase Realtime Database.
+- Products may include UPC/barcode, name, brand, image, description, expiry date, manual nutrition data, and FatSecret URL metadata.
+- Uploaded images are stored under `productImages/<UPC>` or in a legacy product mapping.
+- Clicking a product opens a popup with product details.
+- Products with an active manual nutrition table show that saved table.
+- Products without an active manual table open the known FatSecret product page or a FatSecret title search.
+
+## Editorial note
+
+Use the editor overlay only when signed in to Firebase Authentication. Nutrition values entered manually should be based on verified product packaging or an approved source.
+
+## External sources
+
+- FatSecret for product-page navigation
+- Open Food Facts for optional product image and metadata discovery

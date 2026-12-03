@@ -1,14 +1,17 @@
-const test = require('node:test');
-const assert = require('node:assert/strict');
+const test = require("node:test");
+const assert = require("node:assert/strict");
 
-const { parseFatSecretPageHtml, shouldUseFatSecretScrapeFallback } = require('./server');
+const {
+  parseFatSecretPageHtml,
+  shouldUseFatSecretScrapeFallback,
+} = require("./server");
 
-test('shouldUseFatSecretScrapeFallback only accepts named searches', () => {
-  assert.equal(shouldUseFatSecretScrapeFallback('Doritos Nacho Cheese'), true);
-  assert.equal(shouldUseFatSecretScrapeFallback('0028400042437'), false);
+test("shouldUseFatSecretScrapeFallback only accepts named searches", () => {
+  assert.equal(shouldUseFatSecretScrapeFallback("Doritos Nacho Cheese"), true);
+  assert.equal(shouldUseFatSecretScrapeFallback("0028400042437"), false);
 });
 
-test('parseFatSecretPageHtml extracts nutrition values from FatSecret HTML', () => {
+test("parseFatSecretPageHtml extracts nutrition values from FatSecret HTML", () => {
   const html = `
     <html>
       <body>
@@ -44,10 +47,14 @@ test('parseFatSecretPageHtml extracts nutrition values from FatSecret HTML', () 
     </html>
   `;
 
-  const result = parseFatSecretPageHtml(html, 'Demo Product', 'https://foods.fatsecret.com/calories-nutrition/demo-product');
+  const result = parseFatSecretPageHtml(
+    html,
+    "Demo Product",
+    "https://foods.fatsecret.com/calories-nutrition/demo-product",
+  );
 
-  assert.equal(result.food_name, 'Demo Product');
-  assert.equal(result.servings.serving[0].serving_description, '1 bag');
+  assert.equal(result.food_name, "Demo Product");
+  assert.equal(result.servings.serving[0].serving_description, "1 bag");
   assert.equal(result.servings.serving[0].calories, 130);
   assert.equal(result.servings.serving[0].fat, 5);
   assert.equal(result.servings.serving[0].carbohydrate, 19);
